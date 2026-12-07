@@ -13,11 +13,13 @@ static struct wl_display* display;
 static struct wl_compositor* compositor;
 static struct wl_surface* surface;
 static struct wl_shm* shm;
-static struct wl_buffer* buffer;
+static struct wl_buffer* wlFrontBuffer;
+static struct wl_buffer* wlBackBuffer;
 static struct xdg_wm_base* wm_base;
 static struct wl_seat* seat;
 
 extern Image image;
+int* frontBuffer = 0;
 
 int eventIndex = 0;
 int eventRead = 0;
@@ -326,15 +328,17 @@ int initWindow_wl(int width, int height, const char* title) {
         fprintf(stderr, "Failed to create shm file\n");
         return 1;
     }
-    if (ftruncate(shmFd, image.size) == -1) {
+    if (ftruncate(shmFd, 2*image.size) == -1) {
         fprintf(stderr, "Failed to set shm file size\n");
         return 1;
     }
 
-    struct wl_shm_pool* shm_pool = wl_shm_create_pool(shm, shmFd, image.size);
-    buffer = wl_shm_pool_create_buffer(shm_pool, 0, image.width, image.height, image.stride, WL_SHM_FORMAT_XRGB8888);
+    struct wl_shm_pool* shm_pool = wl_shm_create_pool(shm, shmFd, 2*image.size);
+    wlBackBuffer = wl_shm_pool_create_buffer(shm_pool, 0, image.width, image.height, image.stride, WL_SHM_FORMAT_XRGB8888);
+    wlFrontBuffer = wl_shm_pool_create_buffer(shm_pool, image.size, image.width, image.height, image.stride, WL_SHM_FORMAT_XRGB8888);
 
-    image.data = mmap(NULL, image.size, PROT_READ | PROT_WRITE, MAP_SHARED, shmFd, 0);
+    image.data = mmap(NULL, 2*image.size, PROT_READ | PROT_WRITE, MAP_SHARED, shmFd, 0); // back buffer
+    frontBuffer = image.data + image.height*image.width; // front buffer
     if (image.data == NULL) {
         fprintf(stderr, "Failed to map framebuffer\n");
         return 1;
@@ -367,7 +371,16 @@ int checkWindowEvent_wl(Event* event) {
 void updateWindow_wl() {
     eventIndex = 0;
     eventRead = 0;
-    wl_surface_attach(surface, buffer, 0, 0);
+    // swap buffers for client
+    int* tmp = frontBuffer;
+    frontBuffer = image.data;
+    image.data = tmp;
+    // swap buffers for server
+    struct wl_buffer* wlTmp = wlFrontBuffer;
+    wlFrontBuffer = wlBackBuffer;
+    wlBackBuffer = wlTmp;
+
+    wl_surface_attach(surface, wlFrontBuffer, 0, 0);
     wl_surface_damage_buffer(surface, 0, 0, image.width, image.height);
     wl_surface_commit(surface);
     wl_display_flush(display);
